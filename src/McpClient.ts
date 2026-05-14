@@ -141,6 +141,7 @@ export class McpClient {
   private httpEndpoint?: string;
   private postEndpoint?: string;
   private transport: 'stdio' | 'streamableHttp' | 'sse' = 'stdio';
+  private stdioBuffer: string = '';
 
   constructor(
     private config: McpClientConfig,
@@ -182,19 +183,7 @@ export class McpClient {
           stdio: ['pipe', 'pipe', 'pipe'],
         });
 
-        this.proc.stdout?.on('data', (data) => {
-          const lines = data.toString().split('\n');
-          for (const line of lines) {
-            if (!line) continue;
-            try {
-              const message = JSON.parse(line);
-              this.handleMessage(message);
-            } catch (error) {
-              const mcpError = new McpError(ErrorCode.ParseError, 'Failed to parse message');
-              console.error('Failed to parse MCP message:', mcpError);
-            }
-          }
-        });
+        this.proc.stdout?.on('data', (data) => this.processStdioData(data));
 
         this.proc.stderr?.on('data', (data) => {
           // Log as info since these are usually initialization messages, not errors
@@ -392,6 +381,32 @@ export class McpClient {
     // For now, we only support exact match
     // In the future, we could implement semver comparison
     return true;
+  }
+
+  private processStdioData(data: Buffer | string): void {
+    this.stdioBuffer += data.toString();
+    const lines = this.stdioBuffer.split(/\r?\n/);
+    this.stdioBuffer = lines.pop() || '';
+
+    for (const line of lines) {
+      this.processStdioLine(line);
+    }
+  }
+
+  private processStdioLine(line: string): void {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+
+    try {
+      const message = JSON.parse(trimmed);
+      this.handleMessage(message);
+    } catch (error) {
+      console.warn(`[MCP] Ignoring non-JSON stdout from server: ${this.truncateLogLine(trimmed)}`);
+    }
+  }
+
+  private truncateLogLine(line: string): string {
+    return line.length > 500 ? `${line.slice(0, 500)}...` : line;
   }
 
   public async close(): Promise<void> {
